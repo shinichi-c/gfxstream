@@ -164,6 +164,8 @@ if host_machine.system() == 'linux'
     thread_dep,
   ]
   link_args_gfxstream_backend += ['-Wl,-lpthread,-lrt,-ldl']
+elif host_machine.system() == 'android'
+  link_args_gfxstream_backend += ['-landroid', '-llog', '-ldl']
 elif host_machine.system() == 'darwin'
   deps_gfxstream_backend += [
     thread_dep,

@@ -64,7 +64,7 @@ EglGlobalInfo* EglGlobalInfo::getInstance(bool nullEgl) {
 }
 
 EglGlobalInfo::EglGlobalInfo(bool nullEgl) {
-#if defined(ANDROID) || defined(__QNX__)
+#if defined(__ANDROID__) || defined(__QNX__)
     sEgl2Egl = true;
     sEgl2EglSyncSafeToUse = true;
     m_engine = EglOS::

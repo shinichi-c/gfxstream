@@ -547,7 +547,7 @@ EglOsEglDisplay::EglOsEglDisplay(bool nullEgl) {
 };
 
 EglOsEglDisplay::~EglOsEglDisplay() {
-#ifdef ANDROID
+#ifdef __ANDROID__
 #elif defined(__linux__)
     if (mGlxDisplay) getX11Api()->XCloseDisplay(mGlxDisplay);
 #endif // __linux__
@@ -890,7 +890,7 @@ bool EglOsEglDisplay::isValidNativeWin(Surface* win) {
 bool EglOsEglDisplay::isValidNativeWin(EGLNativeWindowType win) {
 #ifdef _WIN32
     return IsWindow(win);
-#elif defined(ANDROID)
+#elif defined(__ANDROID__)
     return true;
 #elif defined(__linux__)
     Window root;
