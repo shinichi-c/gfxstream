@@ -10671,7 +10671,57 @@ class VkDecoderGlobalState::Impl {
             } else if (vk->vkCmdPipelineBarrier2KHR) {
                 vk->vkCmdPipelineBarrier2KHR(commandBuffer, info);
             } else {
-                GFXSTREAM_FATAL("%s: function implementation cannot be found!", __func__);
+                VkPipelineStageFlags srcStageMask = 0;
+                VkPipelineStageFlags dstStageMask = 0;
+                std::vector<VkMemoryBarrier> memBarriers;
+                std::vector<VkBufferMemoryBarrier> bufBarriers;
+                std::vector<VkImageMemoryBarrier> imgBarriers;
+                memBarriers.reserve(info->memoryBarrierCount);
+                for (uint32_t i = 0; i < info->memoryBarrierCount; ++i) {
+                    const auto& b = info->pMemoryBarriers[i];
+                    srcStageMask |= toLegacyPipelineStageFlags(b.srcStageMask);
+                    dstStageMask |= toLegacyPipelineStageFlags(b.dstStageMask);
+                    memBarriers.push_back({
+                        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                        .pNext = nullptr,
+                        .srcAccessMask = toLegacyAccessFlags(b.srcAccessMask),
+                        .dstAccessMask = toLegacyAccessFlags(b.dstAccessMask),
+                    });
+                }
+                bufBarriers.reserve(info->bufferMemoryBarrierCount);
+                for (uint32_t i = 0; i < info->bufferMemoryBarrierCount; ++i) {
+                    const auto& b = info->pBufferMemoryBarriers[i];
+                    srcStageMask |= toLegacyPipelineStageFlags(b.srcStageMask);
+                    dstStageMask |= toLegacyPipelineStageFlags(b.dstStageMask);
+                    bufBarriers.push_back({
+                        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                        .pNext = nullptr,
+                        .srcAccessMask = toLegacyAccessFlags(b.srcAccessMask),
+                        .dstAccessMask = toLegacyAccessFlags(b.dstAccessMask),
+                        .srcQueueFamilyIndex = b.srcQueueFamilyIndex,
+                        .dstQueueFamilyIndex = b.dstQueueFamilyIndex,
+                        .buffer = b.buffer,
+                        .offset = b.offset,
+                        .size = b.size,
+                    });
+                }
+                imgBarriers.reserve(info->imageMemoryBarrierCount);
+                for (uint32_t i = 0; i < info->imageMemoryBarrierCount; ++i) {
+                    const auto& b = info->pImageMemoryBarriers[i];
+                    srcStageMask |= toLegacyPipelineStageFlags(b.srcStageMask);
+                    dstStageMask |= toLegacyPipelineStageFlags(b.dstStageMask);
+                    imgBarriers.push_back(toLegacyImageMemoryBarrier(b));
+                }
+                if (srcStageMask == 0) srcStageMask = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+                if (dstStageMask == 0) dstStageMask = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+                vk->vkCmdPipelineBarrier(
+                    commandBuffer, srcStageMask, dstStageMask, info->dependencyFlags,
+                    static_cast<uint32_t>(memBarriers.size()),
+                    memBarriers.empty() ? nullptr : memBarriers.data(),
+                    static_cast<uint32_t>(bufBarriers.size()),
+                    bufBarriers.empty() ? nullptr : bufBarriers.data(),
+                    static_cast<uint32_t>(imgBarriers.size()),
+                    imgBarriers.empty() ? nullptr : imgBarriers.data());
             }
         };
 
@@ -12844,7 +12894,79 @@ class VkDecoderGlobalState::Impl {
         } else if (vk->vkQueueSubmit2KHR) {
             res = vk->vkQueueSubmit2KHR(unboxed_queue, submitCount, pSubmits, fence);
         } else {
-            GFXSTREAM_FATAL("%s: function implementation cannot be found!", __func__);
+            std::vector<VkSubmitInfo> legacySubmits(submitCount);
+            std::vector<std::vector<VkSemaphore>> waitSems(submitCount);
+            std::vector<std::vector<VkPipelineStageFlags>> waitStages(submitCount);
+            std::vector<std::vector<uint64_t>> waitVals(submitCount);
+            std::vector<std::vector<VkCommandBuffer>> cmdBufs(submitCount);
+            std::vector<std::vector<VkSemaphore>> signalSems(submitCount);
+            std::vector<std::vector<uint64_t>> signalVals(submitCount);
+            std::vector<VkTimelineSemaphoreSubmitInfo> timelineInfos(submitCount);
+            std::vector<VkProtectedSubmitInfo> protectedInfos(submitCount);
+
+            for (uint32_t i = 0; i < submitCount; ++i) {
+                const VkSubmitInfo2& s2 = pSubmits[i];
+                bool hasNonZeroTimeline = false;
+
+                waitSems[i].reserve(s2.waitSemaphoreInfoCount);
+                waitStages[i].reserve(s2.waitSemaphoreInfoCount);
+                waitVals[i].reserve(s2.waitSemaphoreInfoCount);
+                for (uint32_t j = 0; j < s2.waitSemaphoreInfoCount; ++j) {
+                    waitSems[i].push_back(s2.pWaitSemaphoreInfos[j].semaphore);
+                    waitStages[i].push_back(
+                        toLegacyPipelineStageFlags(s2.pWaitSemaphoreInfos[j].stageMask));
+                    waitVals[i].push_back(s2.pWaitSemaphoreInfos[j].value);
+                    if (s2.pWaitSemaphoreInfos[j].value != 0) hasNonZeroTimeline = true;
+                }
+
+                cmdBufs[i].reserve(s2.commandBufferInfoCount);
+                for (uint32_t j = 0; j < s2.commandBufferInfoCount; ++j) {
+                    cmdBufs[i].push_back(s2.pCommandBufferInfos[j].commandBuffer);
+                }
+
+                signalSems[i].reserve(s2.signalSemaphoreInfoCount);
+                signalVals[i].reserve(s2.signalSemaphoreInfoCount);
+                for (uint32_t j = 0; j < s2.signalSemaphoreInfoCount; ++j) {
+                    signalSems[i].push_back(s2.pSignalSemaphoreInfos[j].semaphore);
+                    signalVals[i].push_back(s2.pSignalSemaphoreInfos[j].value);
+                    if (s2.pSignalSemaphoreInfos[j].value != 0) hasNonZeroTimeline = true;
+                }
+
+                const void* pNext = nullptr;
+                if (s2.flags & VK_SUBMIT_PROTECTED_BIT) {
+                    protectedInfos[i] = {
+                        .sType = VK_STRUCTURE_TYPE_PROTECTED_SUBMIT_INFO,
+                        .pNext = pNext,
+                        .protectedSubmit = VK_TRUE,
+                    };
+                    pNext = &protectedInfos[i];
+                }
+                if (hasNonZeroTimeline) {
+                    timelineInfos[i] = {
+                        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+                        .pNext = pNext,
+                        .waitSemaphoreValueCount = static_cast<uint32_t>(waitVals[i].size()),
+                        .pWaitSemaphoreValues = waitVals[i].empty() ? nullptr : waitVals[i].data(),
+                        .signalSemaphoreValueCount = static_cast<uint32_t>(signalVals[i].size()),
+                        .pSignalSemaphoreValues = signalVals[i].empty() ? nullptr : signalVals[i].data(),
+                    };
+                    pNext = &timelineInfos[i];
+                }
+
+                legacySubmits[i] = {
+                    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                    .pNext = pNext,
+                    .waitSemaphoreCount = static_cast<uint32_t>(waitSems[i].size()),
+                    .pWaitSemaphores = waitSems[i].empty() ? nullptr : waitSems[i].data(),
+                    .pWaitDstStageMask = waitStages[i].empty() ? nullptr : waitStages[i].data(),
+                    .commandBufferCount = static_cast<uint32_t>(cmdBufs[i].size()),
+                    .pCommandBuffers = cmdBufs[i].empty() ? nullptr : cmdBufs[i].data(),
+                    .signalSemaphoreCount = static_cast<uint32_t>(signalSems[i].size()),
+                    .pSignalSemaphores = signalSems[i].empty() ? nullptr : signalSems[i].data(),
+                };
+            }
+            res = vk->vkQueueSubmit(unboxed_queue, submitCount,
+                                    legacySubmits.empty() ? nullptr : legacySubmits.data(), fence);
         }
         if (res != VK_SUCCESS) {
             GFXSTREAM_VERBOSE("vkQueueSubmit2 failed with %s [%d]", string_VkResult(res), res);
@@ -17696,7 +17818,7 @@ class VkDecoderGlobalState::Impl {
 
         const auto extMemMode = m_vkEmulation->getExternalMemoryMode();
         switch (extMemMode) {
-#if defined(__unix__) && !defined(__ANDROID__)
+#if defined(__unix__)
             case ExternalMemory::Mode::OpaqueFd:
             case ExternalMemory::Mode::DmaBuf: {
                 if (!vk->vkGetMemoryFdKHR) {
